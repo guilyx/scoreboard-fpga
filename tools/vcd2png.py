@@ -5,8 +5,10 @@
         --signals h,cet,up_down,s,carry --start 0 --end 1700 --unit ns
 
 Only the standard library and matplotlib are needed. Signal names match the
-last part of the VCD name, case-insensitively. Vectors are shown as buses with
-their unsigned decimal value. Nothing is synthesised: every edge drawn comes
+end of the VCD path, case-insensitively ("mli", or "c7.tick" to pick an instance). Vectors are shown as buses with
+their unsigned decimal value. Prefix a vector with "~" to draw it as an analog
+staircase instead, and join vectors with "+" to overlay them on one row
+(e.g. "~modulants+refrn" draws a PWM carrier and its reference). Nothing is synthesised: every edge drawn comes
 from the VCD.
 """
 import argparse
@@ -71,7 +73,7 @@ def find(vars_, wanted):
     def base(n):
         return re.sub(r"\[.*\]$", "", n.lower())
     hits = [i for i, (n, _) in vars_.items()
-            if base(n).split(".")[-1] == wanted.lower() or base(n) == wanted.lower()]
+            if base(n) == wanted.lower() or base(n).endswith("." + wanted.lower())]
     if not hits:
         sys.exit(f"signal {wanted!r} not in VCD; have: {sorted(n for n, _ in vars_.values())}")
     # Prefer the shallowest (testbench-level) signal.
@@ -93,28 +95,55 @@ def main():
 
     ts, vars_, changes = parse_vcd(a.vcd)
     scale = ts / UNIT[a.unit]
-    names = a.signals.split(",")
-    labels = a.labels.split(",") if a.labels else names
-    ids = [find(vars_, n) for n in names]
+    specs = a.signals.split(",")
+    labels = a.labels.split(",") if a.labels else specs
+    rows = []  # (analog, [ids])
+    for spec in specs:
+        analog = spec.startswith("~") or "+" in spec
+        rows.append((analog, [find(vars_, n) for n in spec.lstrip("~").split("+")]))
+    ids = [r[1][0] for r in rows]
     last = max((c[-1][0] for c in changes.values() if c), default=0) * scale
     end = a.end if a.end is not None else last
 
-    fig, ax = plt.subplots(figsize=(a.width, 0.62 * len(ids) + 1.0), dpi=150)
+    nrows = sum(2.0 if r[0] else 1.0 for r in rows)
+    fig, ax = plt.subplots(figsize=(a.width, 0.62 * nrows + 1.0), dpi=150)
     fig.patch.set_facecolor(BG)
     ax.set_facecolor(BG)
     row_h = 1.0
-    for row, (ident, label) in enumerate(zip(ids, labels)):
-        y0 = (len(ids) - 1 - row) * row_h
-        width = vars_[ident][1]
-        pts = [(t * scale, v) for t, v in changes[ident]]
-        # value at start
-        cur = None
-        segs = []
-        for t, v in pts:
+    def window(ident):
+        cur, segs = None, []
+        for t, v in changes[ident]:
+            t *= scale
             if t <= a.start:
                 cur = v
             elif t < end:
                 segs.append((t, v))
+        return cur, segs
+
+    heights = [2.0 if analog else 1.0 for analog, _ in rows]
+    tops = [sum(heights[i:]) for i in range(len(rows))]
+    overlay_colors = [ACCENT, "#e8b86a", "#7fc8a9"]
+    for row, ((analog, row_ids), label) in enumerate(zip(rows, labels)):
+        y0 = tops[row] - heights[row]
+        if analog:
+            full = max(2 ** vars_[i][1] - 1 for i in row_ids)
+            for k, ident in enumerate(row_ids):
+                cur, segs = window(ident)
+                xs, ys = [], []
+                for t, v in [(a.start, cur)] + segs:
+                    if v is None or not all(c in "01" for c in v):
+                        continue
+                    xs.append(t)
+                    ys.append(y0 + 1.6 * int(v, 2) / full)
+                xs.append(end)
+                ys.append(ys[-1] if ys else y0)
+                ax.step(xs, ys, where="post", color=overlay_colors[k % 3], lw=1.2)
+            ax.text(a.start - (end - a.start) * 0.01, y0 + 0.8, label, ha="right", va="center",
+                    color=HEAD, fontsize=9, family="monospace")
+            continue
+        ident = row_ids[0]
+        width = vars_[ident][1]
+        cur, segs = window(ident)
         timeline = [(a.start, cur)] + segs
         timeline.append((end, None))
         ax.text(a.start - (end - a.start) * 0.01, y0 + 0.35, label, ha="right", va="center",
@@ -150,7 +179,7 @@ def main():
                     ax.plot([t, t], [y0, y0 + 0.7], color=ACCENT, lw=1.4)
                 prev = v
     ax.set_xlim(a.start, end)
-    ax.set_ylim(-0.3, len(ids) * row_h)
+    ax.set_ylim(-0.3, nrows * row_h)
     ax.set_yticks([])
     for s in ("top", "right", "left"):
         ax.spines[s].set_visible(False)

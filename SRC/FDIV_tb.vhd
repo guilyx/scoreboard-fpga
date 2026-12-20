@@ -8,7 +8,7 @@ use ieee.std_logic_1164.all;
 
 entity tick_checker is
 	generic (NAME : string; PERIOD : time; MIN_TICKS : natural);
-	port (CLK, TICK, DONE : in std_logic; ERRORS : out natural);
+	port (CLK, TICK, DONE : in std_logic; ERRORS : out natural := 1);  -- 1 until the check has run
 end tick_checker;
 
 architecture bench of tick_checker is
@@ -17,7 +17,6 @@ begin
 		variable n, errs : natural := 0;
 		variable last    : time := 0 ns;
 	begin
-		ERRORS <= 0;
 		loop
 			wait until rising_edge(CLK) or DONE = '1';
 			exit when DONE = '1';
@@ -86,7 +85,7 @@ begin
 		doneA <= '1';
 		wait for 2050 ms - 25 ms;
 		doneB <= '1';
-		wait for 1 ns;
+		wait for 5 * TB;  -- let the checkers finish
 		for i in errs'range loop
 			total := total + errs(i);
 		end loop;
