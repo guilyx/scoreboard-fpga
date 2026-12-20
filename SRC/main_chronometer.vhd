@@ -1,23 +1,28 @@
+-----------------------------------------------------------------
+-- main_chronometer: 00.00 .. 99.99 s chronometer with 8 lap memories.
+--   DISP_1 = hundredths, DISP_2 = tenths, DISP_3 = seconds,
+--   DISP_4 = tens of seconds.
+-- One clock domain (H). FDIV makes 1-cycle ticks that are used as
+-- clock ENABLES; every asynchronous input is synchronised first.
+-----------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
--------------------------------------------------------------
-
 entity main_chronometer is
+	generic (
+		FCLK        : positive := 50_000_000;  -- H frequency in Hz
+		PRESET      : std_logic_vector(15 downto 0) := x"0000"; -- BCD value loaded by LOADN
+		DEBOUNCE_MS : positive := 20
+	);
 	port(
-		H, -- CLOCK SIGNAL
+		H,          -- CLOCK SIGNAL
+		RAZN,       -- ASYNCHRONOUS RESET ON LOW LEVEL (button)
+		LOADN,      -- LOAD PRESET ON LOW LEVEL (switch)
+		UP_DOWN,    -- '1' COUNTS DOWN (switch)
+		ON_OFF,     -- '1' RUNS, '0' STOPS (switch)
+		MEM : in std_logic;  -- LAP BUTTON, ACTIVE LOW (pressed = '0')
 
-		CET, -- COUNT START SIGNAL
-		RAZN, -- ASYNCHRONOUS RESET ON LOW LEVEL
-		LOADN, -- LOAD THE DATA VALUE
-		UP_DOWN : in std_logic; -- REVERSE COUNTING
-		
-		ON_OFF : in std_logic; -- START AND STOP
-		MEM : in std_logic;
-		
-		
-		
 		DISP_1 : out std_logic_vector (6 downto 0);
 		DISP_2 : out std_logic_vector (6 downto 0);
 		DISP_3 : out std_logic_vector (6 downto 0);
@@ -25,64 +30,66 @@ entity main_chronometer is
 		);
 end main_chronometer;
 
-------------------------------------------------------------
-
 architecture arch of main_chronometer is
 
-	 SIGNAL CPT1, CPT2, CPT3, CPT4, DATA1, DATA2, DATA3, DATA4 : std_logic_vector(3 downto 0);
-	 SIGNAL TICK1S, TICK10MS, TICK1US, TICK10US, TICK1MS, CARRY, CARRY2, CARRY3, CARRY4 : std_logic; 
-	 SIGNAL MEM1, MEM2,MEM3,MEM4 : std_logic_vector(3 downto 0);
-	 
-	 COMPONENT compteur PORT ( H, CET, LOADN, UP_DOWN, RAZN: in std_logic ; 
-							   DATA : in std_logic_vector (3 downto 0) ;
-							   CARRY : out std_logic;
-							   S : out std_logic_vector (3 downto 0) 
-							 );
-	 END COMPONENT;
-	 
-	 
-	 COMPONENT afficheur_7 PORT ( H : in std_logic ; 
-								  Ecompt : in std_logic_vector (3 downto 0) ;
-								  S : out std_logic_vector(6 downto 0)
-								) ;
-	 END COMPONENT;
-	 
-	 COMPONENT FDIV PORT ( CLK : in std_logic;
-						   RST : in std_logic; 
-						   TICK1US  : out std_logic;         -- Tick every  1 us
-						   TICK10US : out std_logic;         -- Tick every 10 us
-						   TICK1MS  : out std_logic;         -- Tick every  1 ms
-						   TICK10MS : out std_logic;         -- Tick every  10 ms
-						   TICK1S   : out std_logic
-						 );
-	END COMPONENT;
-	
-	COMPONENT memoire PORT ( ON_OFF : in std_logic;
-							 H : in std_logic;
-							 RAZN : in std_logic;
-							 MEM : in std_logic;
-							 COUNT : in std_logic_vector(3 downto 0);
-							 OUTPUT : out std_logic_vector (3 downto 0)
-							);
-	END COMPONENT;
-	 
-	 BEGIN
-	 
-		FDIV1 : FDIV PORT MAP (CLK => H, RST => not(RAZN), TICK10MS => TICK10MS, TICK1S => TICK1S, TICK1US => TICK1US, TICK10US => TICK10US, TICK1MS => TICK1MS);
-		
-		COUNT1 : compteur PORT MAP (H => H, RAZN => RAZN, DATA => DATA1, CET => ON_OFF and TICK10MS, LOADN => LOADN, UP_DOWN => UP_DOWN, CARRY => CARRY, S => CPT1);
-		MEMOIRE1 : memoire PORT MAP (H => H, RAZN => RAZN, ON_OFF => ON_OFF, MEM => MEM, COUNT => CPT1, OUTPUT => MEM1);
-		DISP1 : afficheur_7 PORT MAP (H => H, Ecompt => MEM1, S => DISP_1);
-		
-		COUNT2 : compteur PORT MAP (H => H, RAZN => RAZN, DATA => DATA2, CET => CARRY, LOADN => LOADN, UP_DOWN => UP_DOWN, CARRY => CARRY2, S => CPT2);
-		MEMOIRE2 : memoire PORT MAP (H => H, RAZN => RAZN, ON_OFF => ON_OFF, MEM => MEM, COUNT => CPT2, OUTPUT => MEM2);
-		DISP2 : afficheur_7 PORT MAP (H => H, Ecompt => MEM2, S => DISP_2);
-		
-		COUNT3 : compteur PORT MAP (H => H, RAZN => RAZN, DATA => DATA3, CET => CARRY2, LOADN => LOADN, UP_DOWN => UP_DOWN, CARRY => CARRY3, S => CPT3);
-		MEMOIRE3 : memoire PORT MAP (H => H, RAZN => RAZN, ON_OFF => ON_OFF, MEM => MEM, COUNT => CPT3, OUTPUT => MEM3);
-		DISP3 : afficheur_7 PORT MAP (H => H, Ecompt => MEM3, S => DISP_3);
-		
-		COUNT4 : compteur PORT MAP (H => H, RAZN => RAZN, DATA => DATA4, CET => CARRY3, LOADN => LOADN, UP_DOWN => UP_DOWN, CARRY => CARRY4, S => CPT4);
-		MEMOIRE4 : memoire PORT MAP (H => H, RAZN => RAZN, ON_OFF => ON_OFF, MEM => MEM, COUNT => CPT4, OUTPUT => MEM4);
-		DISP4 : afficheur_7 PORT MAP (H => H, Ecompt => MEM4, S => DISP_4);
+	signal rst_meta, rstn, rst : std_logic;
+	signal on_s, up_down_s, loadn_s, mem_pressed, mem_pulse : std_logic;
+	signal TICK1US, TICK10US, TICK1MS, TICK10MS, TICK1S : std_logic;
+	signal EN1, CARRY1, CARRY2, CARRY3, CARRY4 : std_logic;
+	signal CPT1, CPT2, CPT3, CPT4 : std_logic_vector(3 downto 0);
+	signal MEM1, MEM2, MEM3, MEM4 : std_logic_vector(3 downto 0);
+
+begin
+
+	-- Reset: asserted asynchronously, released synchronously.
+	process (H, RAZN)
+	begin
+		if RAZN = '0' then
+			rst_meta <= '0';
+			rstn     <= '0';
+		elsif rising_edge(H) then
+			rst_meta <= '1';
+			rstn     <= rst_meta;
+		end if;
+	end process;
+	rst <= not rstn;
+
+	-- Asynchronous inputs -> H domain.
+	SYNC_ON   : entity work.sync2 port map (H => H, RAZN => rstn, D => ON_OFF,  Q => on_s);
+	SYNC_UD   : entity work.sync2 port map (H => H, RAZN => rstn, D => UP_DOWN, Q => up_down_s);
+	SYNC_LOAD : entity work.sync2 generic map (RESET_VALUE => '1') port map (H => H, RAZN => rstn, D => LOADN,   Q => loadn_s);
+
+	mem_pressed <= not MEM;
+	DEB_MEM : entity work.debounce
+		generic map (STABLE_TICKS => DEBOUNCE_MS)
+		port map (H => H, RAZN => rstn, TICK => TICK1MS, BTN => mem_pressed,
+		          LEVEL => open, PRESS => mem_pulse);
+
+	FDIV1 : entity work.FDIV
+		generic map (FCLK => FCLK)
+		port map (CLK => H, RST => rst, TICK1US => TICK1US, TICK10US => TICK10US,
+		          TICK1MS => TICK1MS, TICK10MS => TICK10MS, TICK1S => TICK1S);
+
+	EN1 <= on_s and TICK10MS;
+
+	-- Four BCD decades chained through their carries.
+	COUNT1 : entity work.counter port map (H => H, RAZN => rstn, DATA => PRESET(3 downto 0),
+		CET => EN1,    LOADN => loadn_s, UP_DOWN => up_down_s, CARRY => CARRY1, S => CPT1);
+	COUNT2 : entity work.counter port map (H => H, RAZN => rstn, DATA => PRESET(7 downto 4),
+		CET => CARRY1, LOADN => loadn_s, UP_DOWN => up_down_s, CARRY => CARRY2, S => CPT2);
+	COUNT3 : entity work.counter port map (H => H, RAZN => rstn, DATA => PRESET(11 downto 8),
+		CET => CARRY2, LOADN => loadn_s, UP_DOWN => up_down_s, CARRY => CARRY3, S => CPT3);
+	COUNT4 : entity work.counter port map (H => H, RAZN => rstn, DATA => PRESET(15 downto 12),
+		CET => CARRY3, LOADN => loadn_s, UP_DOWN => up_down_s, CARRY => CARRY4, S => CPT4);
+
+	MEMOIRE1 : entity work.memory port map (H => H, RAZN => rstn, ON_OFF => on_s, MEM => mem_pulse, COUNT => CPT1, OUTPUT => MEM1);
+	MEMOIRE2 : entity work.memory port map (H => H, RAZN => rstn, ON_OFF => on_s, MEM => mem_pulse, COUNT => CPT2, OUTPUT => MEM2);
+	MEMOIRE3 : entity work.memory port map (H => H, RAZN => rstn, ON_OFF => on_s, MEM => mem_pulse, COUNT => CPT3, OUTPUT => MEM3);
+	MEMOIRE4 : entity work.memory port map (H => H, RAZN => rstn, ON_OFF => on_s, MEM => mem_pulse, COUNT => CPT4, OUTPUT => MEM4);
+
+	DISP1 : entity work.afficheur_7 port map (Ecompt => MEM1, S => DISP_1);
+	DISP2 : entity work.afficheur_7 port map (Ecompt => MEM2, S => DISP_2);
+	DISP3 : entity work.afficheur_7 port map (Ecompt => MEM3, S => DISP_3);
+	DISP4 : entity work.afficheur_7 port map (Ecompt => MEM4, S => DISP_4);
+
 end arch;
